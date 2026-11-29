@@ -1,0 +1,107 @@
+# Pico Fido for GNPE Pocket-Dongle-S3
+
+ESP32-S3 ドングル **GNPE Pocket-Dongle-S3**（T-Dongle S3 系の共通設計、0.96 インチ ST7735 80×160 LCD 付き）向けに、FIDO2 ファームウェア [Pico Fido](https://github.com/polhenarejos/pico-fido) v8.0 を改変したものです。
+
+上流の素のファームではこのボードの画面が使えないため、次の2点を加えています。
+
+- **画面表示**: LCD ドライバを新規追加し、マスコット画像と状態を表示。起動時は画像を表示し、無操作30秒で描画輝度を段階的に落とすフェードアウト、FIDO 操作が来たら即座に全輝度へ復帰します。表示はマスター画像（192×356）からのバイリニア補間による Ken Burns 風アニメーションです
+- **WebUSB 記述子の除去**: BOS 記述子から WebUSB を外し、Chromium 系ブラウザで接続のたびに出る「Pico Key を検出しました」通知（ランディングページへの誘導）を止めました。FIDO/CTAPHID は WebUSB を使わないため、キーとしての機能に影響はありません
+
+> このファームウェアは **FIDO 認定品ではありません**。中身は汎用マイコン（ESP32）で、専用セキュアエレメントのような耐解析性はありません。位置づけは学習用＋予備キーです。大事なアカウントの本命キーには市販の認定品を使ってください。また、PIN 設定時の本人確認は「所持＋PIN」で、YubiKey のような物理タッチ確認はありません。
+
+## 対象ボードとピン配置
+
+対象は GNPE Pocket-Dongle-S3（ESP32-S3 N16R8、ST7735 80×160、USB-A、BOOT=GPIO0、microSD スロット）。310さんの SpotPear 版など、T-Dongle S3 系の同設計ボードでもピンが同じなら動くはずですが、実機確認は GNPE 版のみです。
+
+| 信号 | GNPE Pocket-Dongle-S3 | （参考）本家 LILYGO T-Dongle S3 |
+| --- | --- | --- |
+| SCLK | **GPIO10** | GPIO5 |
+| MOSI | **GPIO11** | GPIO3 |
+| CS（回路図上のネット名は CE1） | **GPIO12** | GPIO4 |
+| DC | **GPIO13** | GPIO2 |
+| RST | **GPIO14** | GPIO1 |
+| バックライト | **GPIO なし（常時点灯配線）** | GPIO38 |
+
+## 焼き方
+
+書き込みイメージはブートローダ＋パーティション込みの統合イメージで、オフセット `0x0` から丸ごと書き込みます。
+
+1. ドングルの BOOT ボタン（GPIO0）を押しながら USB に挿し、ダウンロードモードにします（書き込み中は押し続ける必要はありません。ツール側で接続できれば OK です）
+2. esptool で書き込みます（esptool v5 系はハイフン区切り、v4 系はアンダースコア区切りのコマンド名です）
+
+```console
+# esptool v5 系
+esptool --port COMx --baud 921600 write-flash 0x0 pico_fido_esp32-s3_gnpe.bin
+
+# esptool v4 系
+esptool.py --port COMx --baud 921600 write_flash 0x0 pico_fido_esp32-s3_gnpe.bin
+```
+
+3. 書き込み後に挿し直すと、PC にセキュリティキーとして認識されます
+4. PIN は Windows の「設定 → アカウント → サインイン オプション → セキュリティ キー → 管理」から設定します。PIN は忘れるとリセット（登録済みパスキーの全消去）しかなくなるので、パスワードマネージャー等に控えてください
+
+注意:
+
+- **初回の書き込みで Erase（全消去）をすると、登録済みの資格情報はすべて消え、復元できません**。既に使っているキーへ焼き直す場合は Erase なしで書き込んでください（書き込み範囲がデータ領域を含まないため、通常の焼き直しでは PIN・認証情報は残ります。実機で確認済み）
+- 心配な場合は、焼く前に `read-flash` で純正ファームのバックアップを取っておくと安心です
+
+## ビルド方法
+
+土台は pico-fido の **v8.0 タグ（コミット `6ffcb81191c7f4e44337e0eaecc788ba6db03b75`）**、ESP-IDF は **v5.5.1** です。このリポジトリは上流ツリーそのものではなく、差分（`patches/`）と新規ファイル（`src/fido/`）とビルド手順だけを置いています。
+
+### ローカル
+
+前提: ESP-IDF v5.5.1 の環境（`IDF_PATH` が通っていること）、git、ネットワーク（clone 用）。
+
+```console
+./build.sh
+```
+
+clone → サブモジュール初期化 → パッチ適用 → 新規ファイル配置 → ビルド → マージまでを行い、`dist/pico_fido_esp32-s3_gnpe.bin` とその SHA-256 を出力します。
+
+### GitHub Actions
+
+`.github/workflows/build.yml` が espressif 公式の ESP-IDF v5.5.1 コンテナで `build.sh` を実行し、`.bin` を artifact に上げます。push または手動実行（workflow_dispatch）で走ります。
+
+### USB VID/PID について
+
+上流既定の USB ID は Raspberry Pi の VID `2E8A` ／ PID `10FE` です。**自分が所有していない VID/PID のバイナリを配布する権利はありません**（pico-fido の README 参照）。個人でビルドして自分で使う分には既定のままで問題ありませんが、バイナリを配布する場合は [pid.codes](https://pid.codes) 等で自前の PID を取得し、ビルド時に渡してください。
+
+```console
+FIDO_USB_VID=0x1209 FIDO_USB_PID=0xXXXX ./build.sh
+```
+
+GitHub Actions ではリポジトリ変数 `FIDO_USB_VID` / `FIDO_USB_PID` に設定します。
+
+### LCD 画像の差し替え
+
+表示画像は `src/fido/gnpe_lcd_master.h`（192×356 RGB565 の C 配列）です。自分の画像に差し替える場合は `tools/` の変換スクリプトを使います（Pillow が必要）。
+
+```console
+python3 tools/make_lcd_master.py <入力画像> src/fido/gnpe_lcd_master.h [x0 y0 x1 y1]
+```
+
+静止画表示に作り替える場合の 80×160 用に `tools/make_lcd_image.py` もあります（現在の `board_gnpe.c` はマスター画像方式です）。
+
+## 既知の制約
+
+- **バックライトは消灯できません**。このボードはバックライト LED のカソード（LEDK）が 10Ω 抵抗経由で GND に直結されており、制御用の GPIO やトランジスタがありません。電源が入っている限り LED 電流は流れ続けます。対策として、パネル側の表示を止める（DISPOFF＋SLPIN）のではなく、描画輝度を段階的に落とすフェードで「消灯相当」にしています。本当に消したい場合は抵抗の取り外し等のハードウェア改造が必要です
+- FIDO 認定品ではなく、物理的な解析への耐性は市販キーに及びません（学習用＋予備キー用途）
+- 本人確認は所持＋PIN のみで、タッチ確認はありません
+- LCD 初期化に失敗しても FIDO キーとしての動作は止めない作りにしています（表示だけ諦めます）
+
+## ライセンス
+
+Pico Fido および pico-keys-sdk は **AGPLv3**（商用向けデュアルライセンス）です。本リポジトリの改変分も AGPLv3 で公開します。全文は [LICENSE](LICENSE) を参照してください。改変したファームウェアを配布する場合は、AGPLv3 の定める対応ソースコードの提供義務に従ってください。
+
+## 謝意・出典
+
+このボードで Pico Fido を動かす土台は、先行事例に依ります。
+
+- 310さん（satouyoshiaki）「[ESP32でYubiKeyもどきを作ってみた](https://qiita.com/satouyoshiaki/items/fa966aa4b5bf364d6b66)」— Web フラッシャーでキー化するまで
+- 310さん（satouyoshiaki）「[YubiKeyもどきに画面表示をつけてみた（補足メモ）](https://qiita.com/satouyoshiaki/items/731c1fed315ae334ce56)」— 自前ビルドでの画面表示
+- 4noha「[diy-fido-key](https://github.com/4noha/diy-fido-key)」— LCD ドライバから Secure Boot／Flash Encryption の硬化構成までの実践リポジトリ（LCD ピン値が本機と一致）
+- 上流: [polhenarejos/pico-fido](https://github.com/polhenarejos/pico-fido)（[v8.0 リリース](https://github.com/polhenarejos/pico-fido/releases/tag/v8.0)）
+- ピン定義の対比基準: [Xinyuan-LilyGO/T-Dongle-S3](https://github.com/Xinyuan-LilyGO/T-Dongle-S3)
+
+経緯と差分の解説記事: Qiita「先行事例を読んで作った自作セキュリティキー ― 残った不満2点をなんとかした話」（公開後にリンクを追記予定）
