@@ -26,7 +26,7 @@ jobs:
           FIDO_USB_PID: ${{ vars.FIDO_USB_PID || '0x0001' }}
         run: |
           . $IDF_PATH/export.sh
-          ./build.sh
+          bash ./build.sh
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
