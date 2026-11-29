@@ -1,0 +1,41 @@
+diff --git a/src/usb/usb_descriptors.c b/src/usb/usb_descriptors.c
+index 4282295..88edec7 100644
+--- a/src/usb/usb_descriptors.c
++++ b/src/usb/usb_descriptors.c
+@@ -219,7 +219,11 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
+ 
+ #ifdef USB_ITF_WCID
+ 
+-#define BOS_TOTAL_LEN     (TUD_BOS_DESC_LEN + TUD_BOS_WEBUSB_DESC_LEN + TUD_BOS_MICROSOFT_OS_DESC_LEN)
++// GNPE build (v7): WebUSB capability removed from the BOS descriptor so
++// Chromium-based browsers no longer show the "Pico Key detected" landing
++// page notification. FIDO/CTAPHID does not use WebUSB, so the security
++// key itself is unaffected.
++#define BOS_TOTAL_LEN     (TUD_BOS_DESC_LEN + TUD_BOS_MICROSOFT_OS_DESC_LEN)
+ #ifdef USB_ITF_LWIP
+ #define MS_OS_20_DESC_LEN  0xCE
+ #else
+@@ -231,7 +235,11 @@ enum
+   VENDOR_REQUEST_WEBUSB = 1,
+   VENDOR_REQUEST_MICROSOFT = 2
+ };
+-#define URL  "www.picokeys.com"
++// GNPE build: WebUSB landing page changed from www.picokeys.com to the
++// IANA-reserved example domain. Doubles as an experiment: if Edge's
++// "Pico Key detected" notification follows this string, the notification
++// is WebUSB-driven (and can later be removed with the descriptor itself).
++#define URL  "example.com"
+ static bool web_serial_connected = false;
+ 
+ const tusb_desc_webusb_url_t desc_url =
+@@ -326,9 +334,7 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
+ 
+ uint8_t const desc_bos[] = {
+     // total length, number of device caps
+-    TUD_BOS_DESCRIPTOR(BOS_TOTAL_LEN, 2),
+-    // Vendor Code, iLandingPage
+-    TUD_BOS_WEBUSB_DESCRIPTOR(VENDOR_REQUEST_WEBUSB, 1),
++    TUD_BOS_DESCRIPTOR(BOS_TOTAL_LEN, 1),
+     // Microsoft OS 2.0 descriptor
+     TUD_BOS_MS_OS_20_DESCRIPTOR(MS_OS_20_DESC_LEN, VENDOR_REQUEST_MICROSOFT)
+ };
