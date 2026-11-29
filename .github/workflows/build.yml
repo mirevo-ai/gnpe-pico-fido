@@ -1,0 +1,36 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build firmware
+        shell: bash
+        env:
+          # Default USB IDs are the pid.codes Test PID (VID 0x1209 / PID 0x0001),
+          # which anyone may use for PRIVATE TESTING ONLY. Binaries built with
+          # these IDs must NOT be redistributed, sold, or shipped on a device.
+          # For a public release, set repository variables FIDO_USB_VID and
+          # FIDO_USB_PID (Settings > Secrets and variables > Actions > Variables)
+          # to an allocated PID. (Our own allocation, 1209:F1D1, is being
+          # requested from pid.codes; until it is granted, CI artifacts are
+          # test builds only.)
+          FIDO_USB_VID: ${{ vars.FIDO_USB_VID || '0x1209' }}
+          FIDO_USB_PID: ${{ vars.FIDO_USB_PID || '0x0001' }}
+        run: |
+          . $IDF_PATH/export.sh
+          ./build.sh
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico_fido_esp32-s3_gnpe
+          path: dist/pico_fido_esp32-s3_gnpe.bin
+          if-no-files-found: error
