@@ -43,6 +43,14 @@ cp "$REPO_ROOT/src/fido/board_gnpe.c" src/fido/board_gnpe.c
 cp "$REPO_ROOT/src/fido/gnpe_lcd_master.h" src/fido/gnpe_lcd_master.h
 cp "$REPO_ROOT/src/fido/gnpe_lcd_image.h" src/fido/gnpe_lcd_image.h
 
+# 元絵の方が新しい場合は、ヘッダの作り直し忘れを警告する（自動生成はしない。
+# 再生成は `make lcd` または tools/swap_lcd_image.py で明示的に行う）
+LCD_SRC="$REPO_ROOT/assets/lcd-source.jpg"
+if [ -f "$LCD_SRC" ] && [ "$LCD_SRC" -nt "$REPO_ROOT/src/fido/gnpe_lcd_master.h" ]; then
+    echo "WARNING: assets/lcd-source.jpg が src/fido/gnpe_lcd_master.h より新しいです。" >&2
+    echo "         LCD の絵は同梱ヘッダの内容でビルドされます。作り直す場合は 'make lcd' を実行してください。" >&2
+fi
+
 # --- 4. USB VID/PID の差し替え（任意） --------------------------------------
 # 上流 v8.0 は CMakeLists.txt に set(USB_VID 0x2E8A) / set(USB_PID 0x10FE) を
 # 直接書いており環境変数を読まないため、指定がある場合だけ行を書き換える。
