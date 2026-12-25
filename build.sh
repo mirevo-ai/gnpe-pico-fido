@@ -75,8 +75,26 @@ elif ! command -v idf.py >/dev/null 2>&1; then
     exit 1
 fi
 
-idf.py set-target esp32s3
-idf.py build
+# 生成系は Ninja に固定する。GitHub CI は espressif/idf コンテナの
+# export.sh で同梱 CMake/Ninja が先頭に来るため Ninja でビルドされる。
+# 手元で ninja が PATH に無いと idf.py は黙って Unix Makefiles に落ち、
+# 生成系の違いで配置順序が変わり、同一ソースでもハッシュが変わり得る。
+# 同一ハッシュを再現したい場合は export.sh を通して同梱 Ninja を使うか、
+# 同じ版の ninja を自分で作って PATH に入れること。
+command -v ninja >/dev/null 2>&1 || {
+    echo "ERROR: ninja が見つかりません。ESP-IDF の export.sh を通してください" >&2
+    echo "（CI は同梱 Ninja でビルドします。Make ではハッシュが変わり得ます）" >&2
+    exit 1
+}
+command -v cmake >/dev/null 2>&1 || {
+    echo "ERROR: cmake が見つかりません。ESP-IDF の export.sh を通してください。" >&2
+    exit 1
+}
+echo "cmake: $(cmake --version | head -1) ($(command -v cmake))"
+echo "ninja: $(ninja --version) ($(command -v ninja))"
+
+idf.py -G Ninja set-target esp32s3
+idf.py -G Ninja build
 
 # フラッシュ書き込み用にブートローダ等を 0x0 起点の単一イメージへマージ
 (cd build && esptool.py --chip esp32s3 merge_bin -o "$OUT_BIN" @flash_args)

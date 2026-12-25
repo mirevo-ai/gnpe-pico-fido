@@ -59,6 +59,8 @@ esptool.py --port COMx --baud 921600 write_flash 0x0 pico_fido_esp32-s3_gnpe.bin
 
 clone → サブモジュール初期化 → パッチ適用 → 新規ファイル配置 → ビルド → マージまでを行い、`dist/pico_fido_esp32-s3_gnpe.bin` とその SHA-256 を出力します。
 
+注意（再現性）: 生成系は Ninja に固定しています。GitHub側（CI）でビルドすると `espressif/idf` コンテナの `export.sh` で同梱 CMake／Ninja が使われるため、手元でもそうしています。ninja が PATH に無いと idf.py は黙って Unix Makefiles に落ち、生成系の違いで配置順序が変わり、同一ソースでもハッシュが変わり得るため、`build.sh` は ninja／cmake が無ければエラーで止まります。同一ハッシュを再現したい人は、`export.sh` を通して同梱 Ninja を使うか、同じ版の ninja を自分で作って PATH に入れて使ってください。
+
 ### GitHub Actions
 
 `.github/workflows/build.yml` が espressif 公式の ESP-IDF v5.5.1 コンテナで `build.sh` を実行し、`.bin` を artifact に上げます。push または手動実行（workflow_dispatch）で走ります。
