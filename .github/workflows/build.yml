@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     container: espressif/idf:v5.5.1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Build firmware
         shell: bash
@@ -27,10 +27,25 @@ jobs:
         run: |
           . $IDF_PATH/export.sh
           bash ./build.sh
+          (cd dist && sha256sum pico_fido_esp32-s3_gnpe.bin > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Publish checksums to job summary
+        run: |
+          {
+            echo "### SHA256SUMS"
+            echo ''
+            echo '```text'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat dist/SHA256SUMS
 
       - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: pico_fido_esp32-s3_gnpe
-          path: dist/pico_fido_esp32-s3_gnpe.bin
+          path: |
+            dist/pico_fido_esp32-s3_gnpe.bin
+            dist/SHA256SUMS
           if-no-files-found: error
