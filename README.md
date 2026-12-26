@@ -59,7 +59,7 @@ esptool.py --port COMx --baud 921600 write_flash 0x0 pico_fido_esp32-s3_gnpe.bin
 
 clone → サブモジュール初期化 → パッチ適用 → 新規ファイル配置 → ビルド → マージまでを行い、`dist/pico_fido_esp32-s3_gnpe.bin` とその SHA-256 を出力します。
 
-注意（再現性）: 生成系は Ninja に固定しています。GitHub側（CI）でビルドすると `espressif/idf` コンテナの `export.sh` で同梱 CMake／Ninja が使われるため、手元でもそうしています。ninja が PATH に無いと idf.py は黙って Unix Makefiles に落ち、生成系の違いで配置順序が変わり、同一ソースでもハッシュが変わり得るため、`build.sh` は ninja／cmake が無ければエラーで止まります。同一ハッシュを再現したい人は、`export.sh` を通して同梱 Ninja を使うか、同じ版の ninja を自分で作って PATH に入れて使ってください。
+注意（再現性）: 同一ソース・同一条件なら同一ハッシュになるよう固定しています。生成系は Ninja 固定（GitHub側 CI は `espressif/idf` コンテナの `export.sh` で同梱 CMake／Ninja が使われるため、手元でもそうします。ninja が PATH に無いと idf.py は黙って Unix Makefiles に落ち、配置順序が変わってハッシュが変わり得るため、`build.sh` は ninja／cmake が無ければエラーで止まります）。あわせて `SOURCE_DATE_EPOCH` 固定、`CONFIG_APP_REPRODUCIBLE_BUILD=y`（説明子へのビルド日時埋め込みなし、パス隠し）、プロジェクト版文字列の除外、管理コンポーネント版の `dependencies.lock` 固定、ESP-IDF v5.5.1 以外での停止、毎回クリーンビルドを行います。署名は付けていません（ランダムソルトでハッシュが毎回変わるため。ソース配布では同一ハッシュの照合が検証手段です）。同一ハッシュを再現したい人は、`export.sh` を通して同梱 Ninja を使うか、同じ版の ninja を自分で作って PATH に入れて使ってください。なお CMake の版は CI コンテナ同梱版（3.30.2）と手元で異なる場合があり、版差がハッシュに効くかどうかは CI との一致実測で確認します。
 
 ### GitHub Actions
 
@@ -67,13 +67,15 @@ clone → サブモジュール初期化 → パッチ適用 → 新規ファイ
 
 ### USB VID/PID について
 
-上流既定の USB ID は Raspberry Pi の VID `2E8A` ／ PID `10FE` です。**自分が所有していない VID/PID のバイナリを配布する権利はありません**（pico-fido の README 参照）。個人でビルドして自分で使う分には既定のままで問題ありませんが、バイナリを配布する場合は [pid.codes](https://pid.codes) 等で自前の PID を取得し、ビルド時に渡してください。
+上流既定の USB ID は Raspberry Pi の VID `2E8A` ／ PID `10FE` ですが、このリポジトリでは手元・CI とも既定を [pid.codes](https://pid.codes) の Test PID `1209:0001` にしています。Test PID は私的テスト専用で、**この ID のバイナリは再配布・販売・製品搭載ができません**。自前 PID の割り当てが下りたら、既定を割り当て ID に変更して配布版とします。それまではテストビルド扱いです。**自分が所有していない VID/PID のバイナリを配布する権利はありません**（pico-fido の README 参照）。
+
+別の ID でビルドする場合は環境変数で渡してください。
 
 ```console
 FIDO_USB_VID=0x1209 FIDO_USB_PID=0xXXXX ./build.sh
 ```
 
-GitHub Actions ではリポジトリ変数 `FIDO_USB_VID` / `FIDO_USB_PID` に設定します。
+GitHub Actions ではリポジトリ変数 `FIDO_USB_VID` / `FIDO_USB_PID` に設定します（未設定なら Test PID）。
 
 ### LCD 画像の差し替え
 
