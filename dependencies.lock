@@ -32,17 +32,17 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.1
+    version: 6.1.1
   zorxx/neopixel:
-    component_hash: eb2457ac2b7fca04be1834cf3af7a901f72969918a30ce68a1c1b0c160306201
+    component_hash: 9b4e5f22e19faaac6392e892e330de59d3d9c21014e761c546e0cdcd10dfcd84
     dependencies: []
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.0.10
+    version: 1.2.0
 direct_dependencies:
 - espressif/esp_tinyusb
 - zorxx/neopixel
-manifest_hash: e8998ddad3ba931557aaaf50a657090fa4d33b106f31e7c6066567c48f049f0d
+manifest_hash: c788f45652e152310db2d83f5c4a9ec390f2fe21ad1a6f5d80d0f3f03feb203b
 target: esp32s3
-version: 2.0.0
+version: 3.0.0

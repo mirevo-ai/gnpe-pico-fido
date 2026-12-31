@@ -1,4 +1,4 @@
-// board_gnpe.c - GNPE Pocket-Dongle-S3 (AliExpress clone) LCD support for Pico Fido v8.0.
+// board_gnpe.c - GNPE Pocket-Dongle-S3 (AliExpress clone) LCD support for Pico Fido v8.4.
 //
 // The clone's LCD wiring (vendor schematic + lucanenni's working project on the
 // same listing; see LCDバックライト制御_先人調査.md):
@@ -26,10 +26,16 @@
 //     GET_NEXT_ASSERTION / CLIENT_PIN) wakes the panel instantly to full
 //     brightness and restarts the idle timer.
 //   - Pressing the BOOT button (GPIO0) fades in slowly (1 step / 150 ms) to
-//     full brightness and restarts the timer. GPIO0 is only polled read-only;
-//     FIDO presence on this firmware is automatic, so the button stays free.
+//     full brightness and restarts the timer. GPIO0 is only polled read-only.
+//   - While the authenticator waits for a physical button press (user
+//     presence: phy up_btn configured, per-credential button requirement,
+//     reset/selection, or a FORCE_BUTTON_WAIT build), the SDK emits
+//     SIGNAL_USER_PRESENCE_REQUEST; the LCD then shows a full-screen
+//     'ボタン押して！' prompt at full brightness until the press completes,
+//     is cancelled, or times out, then returns to the illustration.
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 #include <math.h>
 #include "freertos/FreeRTOS.h"
@@ -39,6 +45,10 @@
 #include "esp_log.h"
 
 #include "gnpe_lcd_master.h"
+#include "gnpe_lcd_button.h"
+/* SDK signal.h by path: plain "signal.h" resolves to the IDF libc
+   header on ESP-IDF 6.x (esp_libc platform_include comes first) */
+#include "../../pico-keys-sdk/src/signal.h"
 
 #define LCD_IMG_W 80
 #define LCD_IMG_H 160
@@ -56,6 +66,19 @@
 static const char *TAG = "gnpe_lcd";
 static spi_device_handle_t s_spi;
 static volatile uint32_t s_activity = 0;
+static volatile bool s_button_wait = false;
+
+// SDK signal handlers: only flip a flag here. The LCD task owns the SPI
+// bus and does the actual drawing, so there is no cross-task SPI access.
+static int gnpe_signal_button_wait(signal_code_t code, void *data)
+{
+    (void)data;
+    s_button_wait = (code == SIGNAL_USER_PRESENCE_REQUEST);
+    if (s_button_wait) {
+        s_activity++; // wake the panel logic as well
+    }
+    return 0;
+}
 
 // Strong version of the weak hook declared in cbor.c: bumped once per
 // credential/PIN operation served by the authenticator.
@@ -176,6 +199,27 @@ static void lcd_render(float u, uint8_t level)
     }
 }
 
+// Full-screen 'ボタン押して！' prompt (pre-rendered RGB565, see
+// tools/make_button_image.py). Drawn at full brightness while waiting.
+static void lcd_draw_button_prompt(void)
+{
+    lcd_set_window();
+    lcd_cmd(0x2C); // RAMWR
+    gpio_set_level(LCD_DC, 1);
+    uint8_t line[LCD_IMG_W * 2];
+    for (int py = 0; py < LCD_IMG_H; py++) {
+        for (int px = 0; px < LCD_IMG_W; px++) {
+            uint16_t v = gnpe_lcd_button_img[py * LCD_IMG_W + px];
+            line[px * 2] = (uint8_t)(v >> 8);
+            line[px * 2 + 1] = (uint8_t)(v & 0xFF);
+        }
+        spi_transaction_t t = {0};
+        t.length = sizeof(line) * 8;
+        t.tx_buffer = line;
+        spi_device_polling_transmit(s_spi, &t);
+    }
+}
+
 static void lcd_panel_init(void)
 {
     // Hardware reset
@@ -235,8 +279,32 @@ static void lcd_task(void *arg)
     float u = 0.0f;
     TickType_t prev = idle_since;
     TickType_t last_render = idle_since;
+    bool prompt_shown = false;
     for (;;) {
         TickType_t now = xTaskGetTickCount();
+
+        // Button-presence wait: show the prompt and freeze everything else
+        // (no fade, no animation) until the wait ends.
+        if (s_button_wait) {
+            if (!prompt_shown) {
+                prompt_shown = true;
+                level = LEVEL_FULL;
+                fading = 0;
+                lcd_draw_button_prompt();
+                ESP_LOGI(TAG, "button prompt shown");
+            }
+            idle_since = now;
+            prev = now;
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        if (prompt_shown) {
+            prompt_shown = false;
+            idle_since = now;
+            lcd_render(u, LEVEL_FULL);
+            last_render = now;
+            ESP_LOGI(TAG, "button prompt cleared");
+        }
 
         // FIDO activity: wake instantly to full brightness.
         if (s_activity != seen_activity) {
@@ -348,6 +416,11 @@ int picokey_init(void)
     lcd_panel_init();
     lcd_render(0.0f, LEVEL_FULL);
     ESP_LOGI(TAG, "panel initialised, image drawn");
+
+    signal_add(SIGNAL_USER_PRESENCE_REQUEST, SIGNAL_FLAG_NONE, gnpe_signal_button_wait);
+    signal_add(SIGNAL_USER_PRESENCE_COMPLETED, SIGNAL_FLAG_NONE, gnpe_signal_button_wait);
+    signal_add(SIGNAL_USER_PRESENCE_CANCELLED, SIGNAL_FLAG_NONE, gnpe_signal_button_wait);
+    signal_add(SIGNAL_USER_PRESENCE_TIMEOUT, SIGNAL_FLAG_NONE, gnpe_signal_button_wait);
 
     xTaskCreate(lcd_task, "gnpe_lcd", 4096, NULL, tskIDLE_PRIORITY + 1, NULL);
     return 0;

@@ -1,10 +1,10 @@
 # Pico Fido for GNPE Pocket-Dongle-S3
 
-ESP32-S3 ドングル **GNPE Pocket-Dongle-S3**（T-Dongle S3 系の共通設計、0.96 インチ ST7735 80×160 LCD 付き）向けに、FIDO2 ファームウェア [Pico Fido](https://github.com/polhenarejos/pico-fido) v8.0 を改変したものです。
+ESP32-S3 ドングル **GNPE Pocket-Dongle-S3**（T-Dongle S3 系の共通設計、0.96 インチ ST7735 80×160 LCD 付き）向けに、FIDO2 ファームウェア [Pico Fido](https://github.com/polhenarejos/pico-fido) v8.4 を改変したものです。
 
 上流の素のファームではこのボードの画面が使えないため、次の2点を加えています。
 
-- **画面表示**: LCD ドライバを新規追加し、マスコット画像と状態を表示。起動時は画像を表示し、無操作30秒で描画輝度を段階的に落とすフェードアウト、FIDO 操作が来たら即座に全輝度へ復帰します。表示はマスター画像（192×356）からのバイリニア補間による Ken Burns 風アニメーションです
+- **画面表示**: LCD ドライバを新規追加し、マスコット画像と状態を表示。起動時は画像を表示し、無操作30秒で描画輝度を段階的に落とすフェードアウト、FIDO 操作が来たら即座に全輝度へ復帰します。表示はマスター画像（192×356）からのバイリニア補間による Ken Burns 風アニメーションです。物理ボタン（BOOT）押し待ちの間は全画面で「ボタン押して！」と表示します（ボタン待ち自体は上流仕様で既定無効です。phy 設定の up_btn 有効化か、後述の FORCE_BUTTON_WAIT ビルドで発生します。資格情報ごとのボタン要求だけでは待ちは始まりません）
 - **WebUSB 記述子の除去**: BOS 記述子から WebUSB を外し、Chromium 系ブラウザで接続のたびに出る「Pico Key を検出しました」通知（ランディングページへの誘導）を止めました。FIDO/CTAPHID は WebUSB を使わないため、キーとしての機能に影響はありません
 
 > このファームウェアは **FIDO 認定品ではありません**。中身は汎用マイコン（ESP32）で、専用セキュアエレメントのような耐解析性はありません。位置づけは学習用＋予備キーです。大事なアカウントの本命キーには市販の認定品を使ってください。また、PIN 設定時の本人確認は「所持＋PIN」で、YubiKey のような物理タッチ確認はありません。
@@ -47,11 +47,11 @@ esptool.py --port COMx --baud 921600 write_flash 0x0 pico_fido_esp32-s3_gnpe.bin
 
 ## ビルド方法
 
-土台は pico-fido の **v8.0 タグ（コミット `6ffcb81191c7f4e44337e0eaecc788ba6db03b75`）**、ESP-IDF は **v5.5.1** です。このリポジトリは上流ツリーそのものではなく、差分（`patches/`）と新規ファイル（`src/fido/`）とビルド手順だけを置いています。
+土台は pico-fido の **v8.4 タグ（コミット `5410ea25a26a68a2752a149b009b40417c964785`）**、ESP-IDF は **v6.1.1** です。このリポジトリは上流ツリーそのものではなく、差分（`patches/`）と新規ファイル（`src/fido/`）とビルド手順だけを置いています。
 
 ### ローカル
 
-前提: ESP-IDF v5.5.1 の環境（`IDF_PATH` が通っていること）、git、ネットワーク（clone 用）。
+前提: ESP-IDF v6.1.1 の環境（`IDF_PATH` が通っていること）、git、ネットワーク（clone 用）。
 
 ```console
 ./build.sh
@@ -59,11 +59,19 @@ esptool.py --port COMx --baud 921600 write_flash 0x0 pico_fido_esp32-s3_gnpe.bin
 
 clone → サブモジュール初期化 → パッチ適用 → 新規ファイル配置 → ビルド → マージまでを行い、`dist/pico_fido_esp32-s3_gnpe.bin` とその SHA-256 を出力します。
 
-注意（再現性）: 同一ソース・同一条件なら同一ハッシュになるよう固定しています。生成系は Ninja 固定（GitHub側 CI は `espressif/idf` コンテナの `export.sh` で同梱 CMake／Ninja が使われるため、手元でもそうします。ninja が PATH に無いと idf.py は黙って Unix Makefiles に落ち、配置順序が変わってハッシュが変わり得るため、`build.sh` は ninja／cmake が無ければエラーで止まります）。あわせて `SOURCE_DATE_EPOCH` 固定、`CONFIG_APP_REPRODUCIBLE_BUILD=y`（説明子へのビルド日時埋め込みなし、パス隠し）、プロジェクト版文字列の除外、管理コンポーネント版の `dependencies.lock` 固定、ESP-IDF v5.5.1 以外での停止、毎回クリーンビルドを行います。署名は付けていません（ランダムソルトでハッシュが毎回変わるため。ソース配布では同一ハッシュの照合が検証手段です）。同一ハッシュを再現したい人は、`export.sh` を通して同梱 Ninja を使うか、同じ版の ninja を自分で作って PATH に入れて使ってください。なお CMake の版は CI コンテナ同梱版（3.30.2）と手元で異なる場合があり、版差がハッシュに効くかどうかは CI との一致実測で確認します。
+常時ボタン確認（登録・認証のたびに BOOT ボタン押しが必須、タイムアウト30秒）の個人用ビルドは環境変数で切り替えます。phy 設定（up_btn）の書き込みは不要です。
+
+```console
+FORCE_BUTTON_WAIT=1 ./build.sh
+```
+
+成果物は `dist/pico_fido_esp32-s3_gnpe_forcebtn.bin` になります。通常版とは別バイナリです（ハッシュも別）。通常版に戻す場合は通常版を焼き直してください。PIN・認証情報はデータ領域にあるため、どちらの焼き直しでも消えません（Erase しないこと）。
+
+注意（再現性）: 同一ソース・同一条件なら同一ハッシュになるよう固定しています。生成系は Ninja 固定（GitHub側 CI は `espressif/idf` コンテナの `export.sh` で同梱 CMake／Ninja が使われるため、手元でもそうします。ninja が PATH に無いと idf.py は黙って Unix Makefiles に落ち、配置順序が変わってハッシュが変わり得るため、`build.sh` は ninja／cmake が無ければエラーで止まります）。あわせて `SOURCE_DATE_EPOCH` 固定、`CONFIG_APP_REPRODUCIBLE_BUILD=y`（説明子へのビルド日時埋め込みなし、パス隠し）、プロジェクト版文字列の除外、管理コンポーネント版の `dependencies.lock` 固定、ESP-IDF v6.1.1 以外での停止、毎回クリーンビルドを行います。署名は付けていません（ランダムソルトでハッシュが毎回変わるため。ソース配布では同一ハッシュの照合が検証手段です）。同一ハッシュを再現したい人は、`export.sh` を通して同梱 Ninja を使うか、同じ版の ninja を自分で作って PATH に入れて使ってください。なお CMake の版は CI コンテナ同梱版（3.30.2）と手元で異なる場合があり、版差がハッシュに効くかどうかは CI との一致実測で確認します。
 
 ### GitHub Actions
 
-`.github/workflows/build.yml` が espressif 公式の ESP-IDF v5.5.1 コンテナで `build.sh` を実行し、`.bin` を artifact に上げます。push または手動実行（workflow_dispatch）で走ります。
+`.github/workflows/build.yml` が espressif 公式の ESP-IDF v6.1.1 コンテナで `build.sh` を実行し、`.bin` を artifact に上げます。push または手動実行（workflow_dispatch）で走ります。
 
 ### USB VID/PID について
 
@@ -137,7 +145,7 @@ Pico Fido および pico-keys-sdk は **AGPLv3**（商用向けデュアルラ�
 - 310さん（satouyoshiaki）「[ESP32でYubiKeyもどきを作ってみた](https://qiita.com/satouyoshiaki/items/fa966aa4b5bf364d6b66)」— Web フラッシャーでキー化するまで
 - 310さん（satouyoshiaki）「[YubiKeyもどきに画面表示をつけてみた（補足メモ）](https://qiita.com/satouyoshiaki/items/731c1fed315ae334ce56)」— 自前ビルドでの画面表示
 - 4noha「[diy-fido-key](https://github.com/4noha/diy-fido-key)」— LCD ドライバから Secure Boot／Flash Encryption の硬化構成までの実践リポジトリ（LCD ピン値が本機と一致）
-- 上流: [polhenarejos/pico-fido](https://github.com/polhenarejos/pico-fido)（[v8.0 リリース](https://github.com/polhenarejos/pico-fido/releases/tag/v8.0)）
+- 上流: [polhenarejos/pico-fido](https://github.com/polhenarejos/pico-fido)（[v8.4 リリース](https://github.com/polhenarejos/pico-fido/releases/tag/v8.4)）
 - ピン定義の対比基準: [Xinyuan-LilyGO/T-Dongle-S3](https://github.com/Xinyuan-LilyGO/T-Dongle-S3)
 
 経緯と差分の解説記事: Qiita「先行事例を読んで作った自作セキュリティキー ― 残った不満2点をなんとかした話」（公開後にリンクを追記予定）

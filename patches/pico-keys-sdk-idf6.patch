@@ -1,0 +1,330 @@
+diff --git a/config/esp32/components/mbedtls/CMakeLists.txt b/config/esp32/components/mbedtls/CMakeLists.txt
+index de912e9..639e6f2 100644
+--- a/config/esp32/components/mbedtls/CMakeLists.txt
++++ b/config/esp32/components/mbedtls/CMakeLists.txt
+@@ -6,21 +6,52 @@ if(NOT EXISTS "${PICO_KEYS_MBEDTLS_DIR}/include/mbedtls/mbedtls_config.h")
+     message(FATAL_ERROR "Pico Keys MbedTLS fork was not found at ${PICO_KEYS_MBEDTLS_DIR}")
+ endif()
+ 
+-set(PICO_KEYS_MBEDTLS_PORT_SOURCES
+-    ${PICO_KEYS_MBEDTLS_PORT_DIR}/esp_hardware.c
+-    ${PICO_KEYS_MBEDTLS_PORT_DIR}/esp_mem.c
+-    ${PICO_KEYS_MBEDTLS_PORT_DIR}/esp_platform_time.c
+-    ${PICO_KEYS_MBEDTLS_PORT_DIR}/esp_timing.c
+-)
++# Platform glue from the IDF mbedtls port. On IDF >= 6 these files
++# target the PSA-based mbedtls (esp_hardware.c includes entropy_poll.h
++# and psa/crypto.h) and none of their symbols are used by this SDK's
++# mbedtls source list (no entropy.c/platform.c/timing.c), so they are
++# only compiled together with the hardware alt path below.
++set(PICO_KEYS_MBEDTLS_PORT_SOURCES)
++if(PICOKEYS_ESP_HW_CRYPTO)
++    list(APPEND PICO_KEYS_MBEDTLS_PORT_SOURCES
++        ${PICO_KEYS_MBEDTLS_PORT_DIR}/esp_hardware.c
++        ${PICO_KEYS_MBEDTLS_PORT_DIR}/esp_mem.c
++        ${PICO_KEYS_MBEDTLS_PORT_DIR}/esp_platform_time.c
++        ${PICO_KEYS_MBEDTLS_PORT_DIR}/esp_timing.c
++    )
++endif()
++
++# Hardware-acceleration port sources are borrowed from the IDF 5.x
++# mbedtls port layout. On IDF >= 6 (PICOKEYS_ESP_HW_CRYPTO off, set in
++# picokeys_sdk_import.cmake) that layout no longer exists, so only the
++# platform glue above is compiled and mbedtls uses its software
++# implementations, as on RP2040.
++# The IDF port include dir holds alt-implementation headers on 5.x;
++# on 6.x it holds PSA-era wrappers (mbedtls/ecp.h including
++# mbedtls/private/ecp.h) that shadow the 3.6.8 headers and break
++# other components, so only export it with the hardware alt path.
++set(PICO_KEYS_MBEDTLS_PORT_INCLUDE_DIRS)
++if(PICOKEYS_ESP_HW_CRYPTO)
++    list(APPEND PICO_KEYS_MBEDTLS_PORT_INCLUDE_DIRS
++        ${PICO_KEYS_MBEDTLS_PORT_DIR}/include
++    )
++endif()
++
++if(NOT PICOKEYS_ESP_HW_CRYPTO)
++    # IDF >= 6: bootloader_support expects psa_hash_* from the mbedtls
++    # component. Provide the minimal shim (see psa_hash_shim.c); the
++    # TF-PSA headers are only used for the PSA type/constant ABI.
++    list(APPEND PICO_KEYS_MBEDTLS_PORT_SOURCES
++        ${CMAKE_CURRENT_LIST_DIR}/psa_hash_shim.c
++    )
++endif()
++
++if(PICOKEYS_ESP_HW_CRYPTO)
+ 
+ if(CONFIG_MBEDTLS_ROM_MD5)
+     list(APPEND PICO_KEYS_MBEDTLS_PORT_SOURCES ${PICO_KEYS_MBEDTLS_PORT_DIR}/md/esp_md.c)
+ endif()
+ 
+-set(PICO_KEYS_MBEDTLS_PORT_INCLUDE_DIRS
+-    ${PICO_KEYS_MBEDTLS_PORT_DIR}/include
+-)
+-
+ if(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE)
+     list(APPEND PICO_KEYS_MBEDTLS_PORT_INCLUDE_DIRS ${PICO_KEYS_MBEDTLS_CRT_BUNDLE_DIR}/include)
+     list(APPEND PICO_KEYS_MBEDTLS_PORT_SOURCES ${PICO_KEYS_MBEDTLS_CRT_BUNDLE_DIR}/esp_crt_bundle.c)
+@@ -96,6 +127,8 @@ if(CONFIG_MBEDTLS_HARDWARE_ECC)
+     )
+ endif()
+ 
++endif() # PICOKEYS_ESP_HW_CRYPTO
++
+ idf_component_register(
+     SRCS ${MBEDTLS_SOURCES} ${PICO_KEYS_MBEDTLS_PORT_SOURCES}
+     INCLUDE_DIRS ${PICO_KEYS_MBEDTLS_PORT_INCLUDE_DIRS} ${PICO_KEYS_MBEDTLS_DIR}/include
+@@ -103,6 +136,13 @@ idf_component_register(
+     KCONFIG "$ENV{IDF_PATH}/components/mbedtls/Kconfig"
+ )
+ 
++if(NOT PICOKEYS_ESP_HW_CRYPTO)
++    # Private: exporting the TF-PSA include dir would shadow headers
++    # for other components (bootloader_support then fails to build).
++    target_include_directories(${COMPONENT_LIB} PRIVATE
++        $ENV{IDF_PATH}/components/mbedtls/mbedtls/tf-psa-crypto/include)
++endif()
++
+ if(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE)
+     idf_build_get_property(python PYTHON)
+     set(PICO_KEYS_MBEDTLS_BUNDLE_NAME "x509_crt_bundle")
+diff --git a/config/esp32/components/mbedtls/psa_hash_shim.c b/config/esp32/components/mbedtls/psa_hash_shim.c
+new file mode 100644
+index 0000000..985592b
+--- /dev/null
++++ b/config/esp32/components/mbedtls/psa_hash_shim.c
+@@ -0,0 +1,137 @@
++/*
++ * Minimal psa_hash_* shim for ESP-IDF >= 6.
++ *
++ * IDF 6.x bootloader_support (bootloader_sha.c) calls the PSA hash API,
++ * expecting the IDF mbedtls component to provide it. This SDK replaces
++ * that component with its own mbedtls 3.6.8 build, which has no PSA
++ * layer, so the link fails with undefined psa_hash_* references.
++ *
++ * Only the hash operations bootloader_support uses are implemented
++ * (SHA-256/384/512 setup/update/finish/abort), on top of the mbedtls
++ * 3.6.8 software SHA implementations. The operation object is allocated
++ * by the caller with sizeof(psa_hash_operation_t) from the TF-PSA
++ * header; the shim state is heap-allocated and its pointer is stored in
++ * the first word of that object.
++ */
++#include <stdlib.h>
++#include <string.h>
++
++#include "psa/crypto.h"
++#include "mbedtls/sha256.h"
++#include "mbedtls/sha512.h"
++
++struct psa_hash_shim_state {
++    psa_algorithm_t alg;
++    union {
++        mbedtls_sha256_context sha256;
++        mbedtls_sha512_context sha512;
++    } ctx;
++};
++
++static struct psa_hash_shim_state *shim_state(psa_hash_operation_t *op)
++{
++    struct psa_hash_shim_state *state = NULL;
++    memcpy(&state, op, sizeof(state));
++    return state;
++}
++
++static void shim_set_state(psa_hash_operation_t *op,
++                           struct psa_hash_shim_state *state)
++{
++    memcpy(op, &state, sizeof(state));
++}
++
++psa_status_t psa_hash_setup(psa_hash_operation_t *operation,
++                            psa_algorithm_t alg)
++{
++    struct psa_hash_shim_state *state = calloc(1, sizeof(*state));
++    if (state == NULL) {
++        return PSA_ERROR_INSUFFICIENT_MEMORY;
++    }
++    state->alg = alg;
++    int ret;
++    switch (alg) {
++    case PSA_ALG_SHA_256:
++        mbedtls_sha256_init(&state->ctx.sha256);
++        ret = mbedtls_sha256_starts(&state->ctx.sha256, 0);
++        break;
++    case PSA_ALG_SHA_384:
++        mbedtls_sha512_init(&state->ctx.sha512);
++        ret = mbedtls_sha512_starts(&state->ctx.sha512, 1);
++        break;
++    case PSA_ALG_SHA_512:
++        mbedtls_sha512_init(&state->ctx.sha512);
++        ret = mbedtls_sha512_starts(&state->ctx.sha512, 0);
++        break;
++    default:
++        free(state);
++        return PSA_ERROR_NOT_SUPPORTED;
++    }
++    if (ret != 0) {
++        free(state);
++        return PSA_ERROR_GENERIC_ERROR;
++    }
++    shim_set_state(operation, state);
++    return PSA_SUCCESS;
++}
++
++psa_status_t psa_hash_update(psa_hash_operation_t *operation,
++                             const uint8_t *input, size_t input_length)
++{
++    struct psa_hash_shim_state *state = shim_state(operation);
++    if (state == NULL) {
++        return PSA_ERROR_BAD_STATE;
++    }
++    int ret;
++    if (state->alg == PSA_ALG_SHA_256) {
++        ret = mbedtls_sha256_update(&state->ctx.sha256, input, input_length);
++    } else {
++        ret = mbedtls_sha512_update(&state->ctx.sha512, input, input_length);
++    }
++    return ret == 0 ? PSA_SUCCESS : PSA_ERROR_GENERIC_ERROR;
++}
++
++psa_status_t psa_hash_finish(psa_hash_operation_t *operation,
++                             uint8_t *hash, size_t hash_size,
++                             size_t *hash_length)
++{
++    struct psa_hash_shim_state *state = shim_state(operation);
++    if (state == NULL) {
++        return PSA_ERROR_BAD_STATE;
++    }
++    size_t need = state->alg == PSA_ALG_SHA_256 ? 32
++                  : state->alg == PSA_ALG_SHA_384 ? 48 : 64;
++    if (hash_size < need) {
++        return PSA_ERROR_BUFFER_TOO_SMALL;
++    }
++    int ret;
++    if (state->alg == PSA_ALG_SHA_256) {
++        ret = mbedtls_sha256_finish(&state->ctx.sha256, hash);
++        mbedtls_sha256_free(&state->ctx.sha256);
++    } else {
++        ret = mbedtls_sha512_finish(&state->ctx.sha512, hash);
++        mbedtls_sha512_free(&state->ctx.sha512);
++    }
++    free(state);
++    shim_set_state(operation, NULL);
++    if (ret != 0) {
++        return PSA_ERROR_GENERIC_ERROR;
++    }
++    *hash_length = need;
++    return PSA_SUCCESS;
++}
++
++psa_status_t psa_hash_abort(psa_hash_operation_t *operation)
++{
++    struct psa_hash_shim_state *state = shim_state(operation);
++    if (state != NULL) {
++        if (state->alg == PSA_ALG_SHA_256) {
++            mbedtls_sha256_free(&state->ctx.sha256);
++        } else {
++            mbedtls_sha512_free(&state->ctx.sha512);
++        }
++        free(state);
++        shim_set_state(operation, NULL);
++    }
++    return PSA_SUCCESS;
++}
+diff --git a/config/esp32/components/pico-keys-sdk/idf_component.yml b/config/esp32/components/pico-keys-sdk/idf_component.yml
+index 5ce2f42..3bb65b6 100755
+--- a/config/esp32/components/pico-keys-sdk/idf_component.yml
++++ b/config/esp32/components/pico-keys-sdk/idf_component.yml
+@@ -2,4 +2,4 @@
+ dependencies:
+   espressif/esp_tinyusb: "^1.7.6"
+   #espressif/tinyusb: "^0.15.0"
+-  zorxx/neopixel: "1.0.10"
++  zorxx/neopixel: "1.2.0"
+diff --git a/config/esp32/components/tinycbor/CMakeLists.txt b/config/esp32/components/tinycbor/CMakeLists.txt
+index 0ddab4a..53ef291 100755
+--- a/config/esp32/components/tinycbor/CMakeLists.txt
++++ b/config/esp32/components/tinycbor/CMakeLists.txt
+@@ -6,3 +6,9 @@ idf_component_register(
+ )
+ 
+ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE ON)
++
++# IDF 6.x toolchain headers (C23 stddef) already define unreachable();
++# tinycbor's compilersupport_p.h redefines it unguarded, which is an
++# error under -Werror. Downgrade just that diagnostic for this
++# third-party component.
++target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error)
+diff --git a/picokeys_sdk_import.cmake b/picokeys_sdk_import.cmake
+index 928d3f5..e343747 100644
+--- a/picokeys_sdk_import.cmake
++++ b/picokeys_sdk_import.cmake
+@@ -151,13 +151,33 @@ if(USB_ITF_LWIP)
+     message(STATUS "USB LWIP Interface:\t\t enabled")
+ endif()
+ if(ESP_PLATFORM)
+-    add_compile_definitions(MBEDTLS_AES_ALT=1)
+-    add_compile_definitions(MBEDTLS_GCM_ALT=1)
+-    add_compile_definitions(MBEDTLS_SHA256_ALT=1)
+-    add_compile_definitions(MBEDTLS_SHA1_ALT=1)
+-    add_compile_definitions(MBEDTLS_SHA512_ALT=1)
+-    add_compile_definitions(MBEDTLS_MPI_EXP_MOD_ALT=1)
+-    add_compile_definitions(MBEDTLS_MPI_MUL_MPI_ALT=1)
++    # ESP-IDF 6.x moved the mbedtls hardware port to a PSA-driver layout
++    # and removed the 5.x alt implementations this SDK used to borrow
++    # (port/md/esp_md.c, port/aes/dma/esp_aes.c, port/sha/core/esp_sha*.c).
++    # On IDF >= 6, fall back to the plain software implementations, the
++    # same configuration the RP2040 build uses. A security key signs
++    # once per authentication, so hardware acceleration is not needed
++    # for usable performance. IDF 5.x keeps the hardware alt path.
++    set(PICOKEYS_IDF_MAJOR "")
++    if(EXISTS "$ENV{IDF_PATH}/tools/cmake/version.cmake")
++        file(STRINGS "$ENV{IDF_PATH}/tools/cmake/version.cmake" _idf_major_line
++             REGEX "^set\\(IDF_VERSION_MAJOR ")
++        string(REGEX REPLACE ".*IDF_VERSION_MAJOR ([0-9]+).*" "\\1"
++               PICOKEYS_IDF_MAJOR "${_idf_major_line}")
++    endif()
++    if(PICOKEYS_IDF_MAJOR AND PICOKEYS_IDF_MAJOR GREATER_EQUAL 6)
++        set(PICOKEYS_ESP_HW_CRYPTO OFF CACHE INTERNAL "")
++        message(STATUS "ESP-IDF ${PICOKEYS_IDF_MAJOR}.x: mbedtls software crypto (no hardware alt)")
++    else()
++        set(PICOKEYS_ESP_HW_CRYPTO ON CACHE INTERNAL "")
++        add_compile_definitions(MBEDTLS_AES_ALT=1)
++        add_compile_definitions(MBEDTLS_GCM_ALT=1)
++        add_compile_definitions(MBEDTLS_SHA256_ALT=1)
++        add_compile_definitions(MBEDTLS_SHA1_ALT=1)
++        add_compile_definitions(MBEDTLS_SHA512_ALT=1)
++        add_compile_definitions(MBEDTLS_MPI_EXP_MOD_ALT=1)
++        add_compile_definitions(MBEDTLS_MPI_MUL_MPI_ALT=1)
++    endif()
+     add_compile_definitions(CFG_TUSB_CONFIG_FILE="${CMAKE_CURRENT_LIST_DIR}/src/usb/tusb_config.h")
+ endif()
+ add_compile_definitions(DEBUG_APDU=${DEBUG_APDU})
+diff --git a/src/main.c b/src/main.c
+index 5e0a61b..c3cae5e 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -26,6 +26,10 @@
+ #elif defined(ESP_PLATFORM)
+ #include "driver/gpio.h"
+ #include "rom/gpio.h"
++#include "esp_idf_version.h"
++#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
++#include "esp_rom_gpio.h"
++#endif
+ #include "tinyusb.h"
+ #elif defined(PICO_PLATFORM)
+ #include "bsp/board.h"
+@@ -193,7 +197,12 @@ int main(void) {
+ #ifndef ENABLE_EMULATION
+     picokey_init();
+ #ifdef ESP_PLATFORM
++#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
++    /* gpio_pad_select_gpio() was removed in ESP-IDF 6.0 */
++    esp_rom_gpio_pad_select_gpio(BOOT_PIN);
++#else
+     gpio_pad_select_gpio(BOOT_PIN);
++#endif
+     gpio_set_direction(BOOT_PIN, GPIO_MODE_INPUT);
+     gpio_pulldown_dis(BOOT_PIN);
+ 
